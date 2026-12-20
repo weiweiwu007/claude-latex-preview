@@ -5,6 +5,8 @@ shows the real PDF. You select text, or draw a box over a plot, an equation or a
 change, and press **Send to Claude**. Claude gets your comment together with the matching source line and a
 picture of the marked area, edits the `.tex`, and replies under your comment.
 
+- A source editor next to the PDF, for the changes you would rather type yourself: it saves as you type, the PDF
+  rebuilds, and Claude is told what you changed.
 - Works with any LaTeX project: papers, theses, CVs, Beamer slides.
 - Several documents at once (a paper and its supplement), one tab each.
 - LaTeX errors are shown with file and line while the last good PDF stays on screen.
@@ -56,6 +58,27 @@ Run it again to update. To remove the preview, delete those two folders.
    - **Anything else** (a figure, an equation, a table, empty space): switch to **Box**, or hold Option, and drag.
 3. Press **Send to Claude**. Claude makes the changes; the PDF refreshes by itself.
 
+### Edit the source yourself
+
+Press **Source** to open the LaTeX files next to the PDF (beside it in a wide pane, under it in a narrow one; drag
+the divider to resize). Pick a file and type. The file is saved after a short pause and the PDF rebuilds.
+
+| To | Do |
+|---|---|
+| Open the source of something in the PDF | Select the text and press **Edit source**, or Cmd/Ctrl+click on the page |
+| See where a source line is in the PDF | **Show in PDF**, or Cmd/Ctrl+Enter |
+| Find in the file | Cmd/Ctrl+F, then Enter / Shift+Enter |
+| Comment lines out or back in | Cmd/Ctrl+/ |
+| Indent, unindent | Tab, Shift+Tab |
+| Jump to a LaTeX error | Click the error |
+
+Claude and you can work on the same file. A change Claude makes appears in your editor at once, with the changed
+lines flashing. If you were typing in another place of that file, the two are merged; if it was the same place,
+you choose which version to keep. Claude sees what you changed the next time it reads your comments.
+
+The editor opens LaTeX text files only (`.tex`, `.bib`, `.sty`, `.cls` and the like) inside your project, and
+answers only its own page. Start the server with `--no-edit` to leave the editor out.
+
 Optional: to make Claude use the preview every time you touch LaTeX, add a line such as
 "Whenever we write or edit LaTeX, use the `latex-preview` skill before the first edit" to `~/.claude/CLAUDE.md`.
 
@@ -70,15 +93,16 @@ Then open `http://localhost:8931`.
 ## Where things are stored
 
 Everything the preview writes for a project goes into `<project>/.latex-preview/` (build files, your comments,
-pictures of the marked areas). Add `.latex-preview/` to your `.gitignore`. By default the compiled PDF is also
+pictures of the marked areas, and what a file said before you edited it). The only other thing it writes is a
+LaTeX file that you save in the source editor. Add `.latex-preview/` to your `.gitignore`. By default the compiled PDF is also
 copied next to the `.tex` file; pass `--no-copy` to turn that off.
 
 ## Commands
 
 ```
-server.py serve  --root <project> --main <file.tex> [more.tex ...] [--port 8931] [--engine xelatex|lualatex|pdflatex] [--no-copy]
+server.py serve  --root <project> --main <file.tex> [more.tex ...] [--port 8931] [--engine xelatex|lualatex|pdflatex] [--no-copy] [--no-edit]
 server.py status --root <project>
-server.py inbox  --root <project> [--all]
+server.py inbox  --root <project> [--all] [--edits]
 server.py done <id> --root <project> --reply "what changed"
 ```
 

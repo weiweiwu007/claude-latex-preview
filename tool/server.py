@@ -6,18 +6,23 @@
           anything (words, equations, plots) and attach a comment.
           Several documents can be served at once (--main a.tex b.tex); the
           viewer then shows one tab per document, each rebuilt live.
-  inbox   print the comments waiting for Claude, with the source line each maps to.
+          The viewer also has a source editor (Source button): the reader can
+          change the LaTeX files directly, and every save rebuilds the PDF.
+  inbox   print the comments waiting for Claude, with the source line each maps to,
+          and what the reader changed in the source editor since Claude last looked.
   done    mark a comment done, with an optional reply shown in the viewer.
   status  print the last compile result.
 
 All project state lives in <root>/.latex-preview/ (build files, comments.json,
-crops/, events.log). The .tex files stay the only source of truth.
+crops/, events.log, edits/). The .tex files stay the only source of truth.
 Standard library only. Needs latexmk and synctex (both ship with TeX Live).
 """
 import argparse
 import base64
 import datetime
+import difflib
 import glob
+import hashlib
 import http.server
 import json
 import os
@@ -27,12 +32,17 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.parse
 
 TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
 SRC_EXT = {".tex", ".bib", ".sty", ".cls", ".bst", ".bbx", ".cbx", ".tikz", ".pgf",
            ".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg", ".csv", ".dat"}
 SKIP_DIRS = {".latex-preview", ".git", "node_modules", "__pycache__", "build", "out", "_minted"}
+# What the viewer's source editor may open and save: LaTeX text files that the watcher also follows.
+EDIT_EXT = {".tex", ".bib", ".sty", ".cls", ".bst", ".bbx", ".cbx", ".tikz"}
+EDIT_MAX = 2_000_000
+WORD = re.compile(r"[A-Za-z\u00C0-\u024F]{2,}")
 
 
 def tex_env():
@@ -214,6 +224,31 @@ class Doc:
             pass
         return {"file": os.path.relpath(path, self.ws.root), "line": line, "text": src}
 
+    def locate(self, path, line):
+        """Map a line of a source file to the boxes it produced in the PDF (points from the top-left corner)."""
+        for name in (path, os.path.relpath(path, self.main_dir)):
+            try:
+                r = subprocess.run(["synctex", "view", "-i", "%d:0:%s" % (line, name), "-o", self.job + ".pdf"],
+                                   cwd=self.build_dir, env=tex_env(), capture_output=True, text=True, timeout=15)
+            except (OSError, subprocess.TimeoutExpired):
+                return []
+            boxes, cur = [], None
+            for ln in r.stdout.split("\n"):
+                k, _, v = ln.partition(":")
+                if k == "Page":
+                    cur = {"page": int(v)}
+                    boxes.append(cur)
+                elif cur is not None and k in ("h", "v", "W", "H"):
+                    try:
+                        cur[k] = float(v)
+                    except ValueError:
+                        pass
+            boxes = [{"page": b["page"], "x": b["h"], "y": b["v"] - b["H"], "w": b["W"], "h": b["H"]}
+                     for b in boxes if all(k in b for k in ("h", "v", "W", "H"))]
+            if boxes:
+                return boxes[:40]
+        return []
+
 
 class Workspace:
     """All documents served from one project folder, with one shared list of comments."""
@@ -226,6 +261,8 @@ class Workspace:
         self.events_file = os.path.join(self.state_dir, "events.log")
         self.inbox_file = os.path.join(self.state_dir, "inbox.md")
         self.state_file = os.path.join(self.state_dir, "state.json")
+        self.edit_dir = os.path.join(self.state_dir, "edits")       # what files said before the reader edited them
+        self.edits_file = os.path.join(self.edit_dir, "edits.json")
         self.copy_pdf = copy_pdf
         self.lock = threading.RLock()
         self.compile_lock = threading.Lock()
@@ -317,6 +354,162 @@ class Workspace:
                     if d.state["version"] != v0:
                         rebuilt.add(d.id)
 
+    def refine(self, src, passage):
+        """SyncTeX can name the wrong place: for text beside a float it tends to answer with the float. When the
+        reader picked words in the PDF, look for those words in the source: a match near SyncTeX's line confirms it;
+        otherwise a single match elsewhere in the project's .tex files replaces it. Commented-out lines do not count.
+        `src` is SyncTeX's answer ({"file", "line", "text"} or None); the same shape is returned."""
+        words = WORD.findall(unicodedata.normalize("NFKC", passage or ""))[:5]
+        if len(words) < 3:
+            return src
+        files = [f["path"] for f in self.editable_files() if f["path"].lower().endswith(".tex")]
+        if src and src["file"] in files:
+            files.remove(src["file"])
+            files.insert(0, src["file"])
+        texts, plain = {}, {}
+        for rel in files:
+            try:
+                texts[rel] = open(os.path.join(self.root, rel), encoding="utf-8", errors="replace").read()
+            except OSError:
+                continue
+            # comments blanked out, same length: a match can neither start in one nor reach across one's words
+            plain[rel] = re.sub(r"(?<!\\)%.*", lambda m: " " * len(m.group(0)), texts[rel])
+        for n in range(len(words), 2, -1):
+            pat = re.compile(r"\b" + r"[\s\S]{0,40}?".join(re.escape(w) for w in words[:n]), re.I)
+            hits = []
+            for rel, text in plain.items():
+                for m in pat.finditer(text):
+                    hits.append((rel, text.count("\n", 0, m.start()) + 1))
+                    if len(hits) > 40:
+                        break
+            if not hits:
+                continue
+            near = [h for h in hits if src and h[0] == src["file"] and abs(h[1] - src["line"]) <= 60]
+            if near:
+                rel, line = min(near, key=lambda h: abs(h[1] - src["line"]))
+            elif len(hits) == 1:
+                rel, line = hits[0]
+            else:
+                return src          # the words occur in several places: SyncTeX's answer stands
+            return {"file": rel, "line": line, "text": texts[rel].split("\n")[line - 1].strip()[:240]}
+        return src
+
+    # ---------- the viewer's source editor ----------
+    def editable_files(self):
+        """The text sources the viewer may open and save: LaTeX files under the folders of the served documents."""
+        mains = {d.main for d in self.docs}
+        seen = {}
+        for d in self.docs:
+            for p in d.snapshot():
+                if p in seen or os.path.splitext(p)[1].lower() not in EDIT_EXT:
+                    continue
+                try:
+                    seen[p] = {"path": os.path.relpath(p, self.root), "size": os.path.getsize(p), "main": p in mains}
+                except OSError:
+                    pass
+        kind = {".tex": 0, ".tikz": 0, ".bib": 1}
+        return sorted(seen.values(), key=lambda f: (not f["main"], kind.get(os.path.splitext(f["path"])[1].lower(), 2),
+                                                    f["path"].lower()))
+
+    def edit_path(self, rel):
+        """Absolute path of a file the viewer may read and write, or None: a file that editable_files would list
+        (the same rules as the watcher's walk, checked directly so that no walk is needed for every request)."""
+        if not isinstance(rel, str) or not rel or "\x00" in rel:
+            return None
+        p = os.path.normpath(os.path.join(self.root, rel))
+        if os.path.splitext(p)[1].lower() not in EDIT_EXT or not os.path.isfile(p) or p in self.copied_pdfs:
+            return None
+        for d in self.docs:
+            sub = os.path.relpath(p, d.main_dir).split(os.sep)
+            dirs = sub[:-1]
+            if sub[0] == os.pardir or len(dirs) > 5 or any(x in SKIP_DIRS or x.startswith(".") for x in dirs):
+                continue
+            # a linked folder is not walked, so nothing below one can be opened
+            if not any(os.path.islink(os.path.join(d.main_dir, *dirs[:i + 1])) for i in range(len(dirs))):
+                return p
+        return None
+
+    def read_source(self, rel):
+        """(file as the editor shows it, None) or (None, why not). Line ends are shown as \\n."""
+        p = self.edit_path(rel)
+        if p is None:
+            return None, "not a file that can be edited here"
+        try:
+            raw = open(p, "rb").read()
+        except OSError as e:
+            return None, e.strerror or "cannot read the file"
+        if len(raw) > EDIT_MAX:
+            return None, "the file is too large to edit here"
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None, "the file is not UTF-8 text"
+        return {"path": os.path.relpath(p, self.root), "text": text.replace("\r\n", "\n"),
+                "hash": hashlib.sha1(raw).hexdigest(), "crlf": "\r\n" in text}, None
+
+    def write_source(self, rel, text, base):
+        """Save the editor's text. `base` is the hash the editor last saw: when the file on disk is no longer that
+        version (Claude or another program changed it), nothing is written and the new version is returned."""
+        if not isinstance(text, str):
+            return 400, {"error": "no text"}
+        with self.lock:
+            cur, err = self.read_source(rel)
+            if cur is None:
+                return 400, {"error": err}
+            if base != cur["hash"]:
+                return 409, {"error": "the file changed on disk", "text": cur["text"], "hash": cur["hash"]}
+            new = text.replace("\r\n", "\n")
+            if new == cur["text"]:
+                return 200, {"hash": cur["hash"], "saved": False}
+            raw = (new.replace("\n", "\r\n") if cur["crlf"] else new).encode("utf-8")
+            if len(raw) > EDIT_MAX:
+                return 400, {"error": "the text is too large to save here"}
+            target = os.path.realpath(self.edit_path(rel))      # a linked file is written where it really lives
+            tmp = target + ".lp-tmp"
+            try:
+                with open(tmp, "wb") as f:
+                    f.write(raw)
+                try:
+                    shutil.copymode(target, tmp)
+                except OSError:
+                    pass
+                os.replace(tmp, target)
+            except OSError as e:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                return 500, {"error": e.strerror or "cannot write the file"}
+            self.note_edit(cur["path"], cur["text"])
+            return 200, {"hash": hashlib.sha1(raw).hexdigest(), "saved": True}
+
+    def load_edits(self):
+        try:
+            return json.load(open(self.edits_file))
+        except (OSError, ValueError):
+            return {}
+
+    def save_edits(self, idx):
+        os.makedirs(self.edit_dir, exist_ok=True)
+        tmp = self.edits_file + ".tmp"
+        json.dump(idx, open(tmp, "w"), indent=1)
+        os.replace(tmp, self.edits_file)
+
+    def note_edit(self, rel, before):
+        """Keep what a file said before the reader's first save, so `inbox` can show Claude what the reader changed.
+        Once Claude has been shown a file's changes, the reader's next save starts a new comparison."""
+        idx = self.load_edits()
+        row = idx.get(rel)
+        if row is None or row.get("shown"):
+            os.makedirs(self.edit_dir, exist_ok=True)
+            name = hashlib.sha1(rel.encode("utf-8")).hexdigest()[:16] + ".orig"
+            with open(os.path.join(self.edit_dir, name), "w", encoding="utf-8", newline="") as f:
+                f.write(before)
+            row = idx[rel] = {"orig": name, "first": now(), "saves": 0}
+        row["last"] = now()
+        row["saves"] += 1
+        self.save_edits(idx)
+
     # ---------- comments ----------
     def load(self):
         if not os.path.exists(self.comments_file):
@@ -351,6 +544,8 @@ class Workspace:
                 x = (r0["x"] + min(r0["w"], 0.02)) * float(body["page_w"])
                 y = (r0["y"] + r0["h"] / 2.0) * float(body["page_h"])
                 source = d.synctex(page, x, y)
+                if body.get("kind", "text") == "text":      # a boxed figure keeps SyncTeX's answer: its words are labels
+                    source = self.refine(source, body.get("text"))
             crop = None
             if body.get("crop", "").startswith("data:image/png;base64,"):
                 crop = os.path.join(self.crop_dir, "%d.png" % cid)
@@ -437,8 +632,83 @@ def format_inbox(ws, data, include_open=False):
     return "\n".join(out) + "\n"
 
 
+def clip(s, limit=220):
+    return s if len(s) <= limit else s[:limit] + "…"
+
+
+def clip_pair(a, b, keep=70, limit=260):
+    """Two versions of one long line, cut down to the part that differs and a little text around it."""
+    if len(a) <= limit and len(b) <= limit:
+        return a, b
+    n, i, j = min(len(a), len(b)), 0, 0
+    while i < n and a[i] == b[i]:
+        i += 1
+    while j < n - i and a[len(a) - 1 - j] == b[len(b) - 1 - j]:
+        j += 1
+
+    def cut(t):
+        lo, hi = max(0, i - keep), min(len(t), len(t) - j + keep)
+        mid = t[lo:hi]
+        if len(mid) > 2 * limit:
+            mid = mid[:limit] + " … " + mid[-limit:]
+        return ("…" if lo > 0 else "") + mid + ("…" if hi < len(t) else "")
+    return cut(a), cut(b)
+
+
+def format_edits(ws, mark_shown=False, again=False):
+    """What changed in the files the reader edited in the viewer's source editor, as short before/after listings.
+    A file's listing is printed in full once; after that one line recalls it until the reader edits the file again."""
+    idx = ws.load_edits()
+    out, before, fresh = [], [], False
+    for rel in sorted(idx):
+        row = idx[rel]
+        try:
+            old = open(os.path.join(ws.edit_dir, row["orig"]), encoding="utf-8", newline="").read().split("\n")
+            new = open(os.path.join(ws.root, rel), encoding="utf-8", errors="replace", newline="").read()
+        except (OSError, KeyError):
+            continue
+        new = new.replace("\r\n", "\n").split("\n")
+        if old == new:
+            continue
+        if row.get("shown") and not again:
+            before.append("%s (last saved %s)" % (rel, row.get("last")))
+            continue
+        n = row.get("saves", 1)
+        out.append("## %s  (%d save%s, last at %s)" % (rel, n, "" if n == 1 else "s", row.get("last")))
+        body = []
+        for group in difflib.SequenceMatcher(None, old, new, autojunk=False).get_grouped_opcodes(1):
+            body.append("@@ line %d @@" % (group[0][3] + 1))
+            for tag, i1, i2, j1, j2 in group:
+                if tag == "equal":
+                    body += ["  " + clip(x) for x in new[j1:j2]]
+                elif tag == "replace" and i2 - i1 == j2 - j1:
+                    for a, b in zip(old[i1:i2], new[j1:j2]):
+                        a, b = clip_pair(a, b)
+                        body += ["- " + a, "+ " + b]
+                else:
+                    body += ["- " + clip(x) for x in old[i1:i2]] + ["+ " + clip(x) for x in new[j1:j2]]
+        if len(body) > 80:
+            body = body[:80] + ["… %d more lines; the text before the edits is in %s"
+                                % (len(body) - 80, os.path.join(ws.edit_dir, row["orig"]))]
+        out += body + [""]
+        if mark_shown and not row.get("shown"):
+            row["shown"] = now()
+            fresh = True
+    if fresh:
+        ws.save_edits(idx)
+    recall = "Shown before (`inbox --edits` prints them again): " + "; ".join(before)
+    if not out:
+        return "# Source edits by the user: nothing new\n\n" + recall + "\n" if before else ""
+    head = ["# Files the user edited in the preview's source editor", "",
+            "Each listing compares a file as it is now with how it was before the user's first edit there, so it may",
+            "also hold changes that you or another program made since. The files on disk already contain all of it.",
+            "Keep the user's changes, and read a file again before you edit it.", ""]
+    return "\n".join(head + out + ([recall, ""] if before else []))
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     ws = None
+    edit = True                    # False with --no-edit: the viewer then only shows the PDF and takes comments
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
@@ -469,6 +739,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         u = urllib.parse.urlsplit(self.path)
         return u.path, (urllib.parse.parse_qs(u.query).get("doc") or [""])[0]
 
+    def _arg(self, name):
+        return (urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get(name) or [""])[0]
+
+    def _editor(self):
+        """True for a request from the viewer page that this server served, when editing is on. The source editor
+        reads and writes files, so it answers nobody else: the Host has to be this machine (not some other name
+        that was pointed at 127.0.0.1), and a request that says where it comes from has to come from this page."""
+        if not self.edit:
+            return False
+        host = (self.headers.get("Host") or "").strip().lower()
+        name = host[:host.find("]") + 1] if host.startswith("[") else host.rsplit(":", 1)[0]
+        if not (name in ("localhost", "127.0.0.1", "[::1]") or name.endswith(".localhost")):
+            return False
+        if (self.headers.get("Sec-Fetch-Site") or "same-origin").lower() not in ("same-origin", "none"):
+            return False
+        origin = self.headers.get("Origin")
+        return origin is None or urllib.parse.urlsplit(origin).netloc.lower() == host
+
     def do_GET(self):
         ws = self.ws
         path, doc_id = self._where()
@@ -493,7 +781,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
             s["doc"] = d.id
             s["title"] = d.title
             s["root"] = os.path.basename(ws.root)
+            s["edit"] = bool(self.edit)
             return self._send(200, s)
+        if path in ("/api/files", "/api/file", "/api/source", "/api/locate"):
+            if not self._editor():
+                return self._send(403, {"error": "the source editor does not answer this request"})
+            if path == "/api/files":
+                return self._send(200, {"files": ws.editable_files()})
+            if path == "/api/file":
+                f, err = ws.read_source(self._arg("path"))
+                if f is None:
+                    return self._send(404, {"error": err})
+                if self._arg("known") == f["hash"]:
+                    return self._send(200, {"same": True, "hash": f["hash"]})
+                return self._send(200, f)
+            d = ws.doc(doc_id) or ws.docs[0]
+            if path == "/api/source":            # a place on a PDF page -> source file and line
+                try:
+                    src = d.synctex(int(self._arg("page")), float(self._arg("x")), float(self._arg("y")))
+                except ValueError:
+                    src = None
+                src = ws.refine(src, self._arg("words"))
+                if not src:
+                    return self._send(200, {"error": "no source line for this place"})
+                src["editable"] = ws.edit_path(src["file"]) is not None
+                return self._send(200, src)
+            p = ws.edit_path(self._arg("path"))  # /api/locate: a source line -> boxes on PDF pages
+            try:
+                line = int(self._arg("line"))
+            except ValueError:
+                line = 0
+            return self._send(200, {"boxes": d.locate(p, line) if p and line > 0 else []})
         if path == "/api/comments":
             return self._send(200, ws.load()["comments"])
         if path in ("/vendor/pdf.js", "/vendor/pdf.worker.min.js"):
@@ -521,6 +839,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(200 if c else 404, c or {"error": "no such comment"})
         if path == "/api/send":
             return self._send(200, {"sent": ws.send()})
+        if path == "/api/file":
+            if not self._editor() or not (self.headers.get("Content-Type") or "").lower().startswith("application/json"):
+                return self._send(403, {"error": "the source editor does not answer this request"})
+            body = self._body()
+            code, res = ws.write_source(body.get("path"), body.get("text"), body.get("base"))
+            return self._send(code, res)
         if path == "/api/recompile":
             d = ws.doc(doc_id) or ws.docs[0]
             threading.Thread(target=d.compile, daemon=True).start()
@@ -561,8 +885,12 @@ def main():
             s.add_argument("--port", type=int, default=8931)
             s.add_argument("--engine", choices=["pdflatex", "xelatex", "lualatex"])
             s.add_argument("--no-copy", action="store_true", help="do not copy the PDF next to the .tex file")
+            s.add_argument("--no-edit", action="store_true", help="no source editor in the viewer: the server "
+                                                                  "then never writes to the LaTeX files")
         if name == "inbox":
             s.add_argument("--all", action="store_true", help="also list comments not yet sent")
+            s.add_argument("--edits", action="store_true", help="print the reader's source edits again, also "
+                                                                "those already shown")
         if name == "done":
             s.add_argument("id", type=int)
             s.add_argument("--reply", default=None, help="one line shown to the reader under the comment")
@@ -586,6 +914,7 @@ def main():
     ws = Workspace(root, mains, getattr(a, "engine", None), not getattr(a, "no_copy", False))
     if a.cmd == "serve":
         Handler.ws = ws
+        Handler.edit = not a.no_edit
         threading.Thread(target=ws.watch, daemon=True).start()
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
         srv.daemon_threads = True
@@ -605,6 +934,9 @@ def main():
                 print("  error %s:%s  %s" % (e.get("file"), e.get("line"), e.get("message")))
     elif a.cmd == "inbox":
         print(format_inbox(ws, ws.load(), include_open=a.all), end="")
+        edits = format_edits(ws, mark_shown=True, again=a.edits)
+        if edits:
+            print("\n" + edits, end="")
     elif a.cmd == "done":
         patch = {"status": "done"}
         if a.reply is not None:
