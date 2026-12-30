@@ -6,7 +6,7 @@ change, and press **Send to Claude**. Claude gets your comment together with the
 picture of the marked area, edits the `.tex`, and replies under your comment.
 
 - A source editor next to the PDF, for the changes you would rather type yourself: it saves as you type, the PDF
-  rebuilds, and Claude is told what you changed.
+  rebuilds, and Claude is told what you changed. You can comment on the LaTeX source there as well.
 - Works with any LaTeX project: papers, theses, CVs, Beamer slides.
 - Several documents at once (a paper and its supplement), one tab each.
 - LaTeX errors are shown with file and line while the last good PDF stays on screen.
@@ -57,6 +57,7 @@ Run it again to update. To remove the preview, delete those two folders.
 2. Read the PDF. To ask for a change:
    - **Text:** select it and press the **Comment** button that appears.
    - **Anything else** (a figure, an equation, a table, empty space): switch to **Box**, or hold Option, and drag.
+   - **The LaTeX source:** press **Source**, select text in the editor and press **Comment** there.
 3. Press **Send to Claude**. Claude makes the changes; the PDF refreshes by itself.
 
 ### Edit the source yourself
@@ -72,10 +73,15 @@ the divider to resize). Pick a file and type. The file is saved after a short pa
 | Comment lines out or back in | Cmd/Ctrl+/ |
 | Indent, unindent | Tab, Shift+Tab |
 | Jump to a LaTeX error | Click the error |
+| Comment on the source for Claude | Select text and press **Comment** (next to the selection, or in the editor's bar; Cmd/Ctrl+Alt+M). With nothing selected the comment is on the cursor's line |
 
 Claude and you can work on the same file. A change Claude makes appears in your editor at once, with the changed
 lines flashing. If you were typing in another place of that file, the two are merged; if it was the same place,
 you choose which version to keep. Claude sees what you changed the next time it reads your comments.
+
+A comment on the source marks its passage in the editor (yellow until sent, then blue) with its number in the right
+margin, and stays on that text while you or Claude edit the file. Claude gets the file, the line and the selected
+text. Click the number, or the comment in the list, to jump between the two.
 
 The editor opens LaTeX text files only (`.tex`, `.bib`, `.sty`, `.cls` and the like) inside your project, and
 answers only its own page. Start the server with `--no-edit` to leave the editor out.

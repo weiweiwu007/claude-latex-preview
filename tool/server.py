@@ -8,6 +8,7 @@
           viewer then shows one tab per document, each rebuilt live.
           The viewer also has a source editor (Source button): the reader can
           change the LaTeX files directly, and every save rebuilds the PDF.
+          Text in the source can be commented on too, like text in the PDF.
   inbox   print the comments waiting for Claude, with the source line each maps to,
           and what the reader changed in the source editor since Claude last looked.
   done    mark a comment done, with an optional reply shown in the viewer.
@@ -42,6 +43,9 @@ SKIP_DIRS = {".latex-preview", ".git", "node_modules", "__pycache__", "build", "
 # What the viewer's source editor may open and save: LaTeX text files that the watcher also follows.
 EDIT_EXT = {".tex", ".bib", ".sty", ".cls", ".bst", ".bbx", ".cbx", ".tikz"}
 EDIT_MAX = 2_000_000
+QUOTE_MAX = 200_000         # the longest passage a comment on the source keeps
+LOOSE_MAX = 20_000          # a longer passage is only looked for letter by letter, not with other line breaks
+CTX = 80                    # characters kept on each side of it, to find it again after the file has changed
 WORD = re.compile(r"[A-Za-z\u00C0-\u024F]{2,}")
 
 
@@ -73,6 +77,77 @@ def vendor_dir():
         _VENDOR = next((d for d in cands if os.path.exists(os.path.join(d, "pdf.js"))
                         and os.path.exists(os.path.join(d, "pdf.worker.min.js"))), "")
     return _VENDOR
+
+
+def locate(text, quote, before="", after="", near=0):
+    """Where a passage that was picked in the source editor is in `text` now: (start, end), or None when it is no
+    longer there. Other line breaks or indentation inside the passage still count as the same passage. When it
+    occurs more than once, the text that stood around it (`before`, `after`) decides, then the distance from the
+    offset `near`; a short passage whose surroundings are gone as well is not taken for one of its other copies.
+    A comment on an empty line has no passage: it is the place between `before` and `after`.
+    (viewer.html has the same function, for the text in the editor.)"""
+    hits = []
+    if quote:
+        i = text.find(quote)
+        while i != -1 and len(hits) < 200:
+            hits.append((i, i + len(quote)))
+            i = text.find(quote, i + 1)
+        words = quote.split()
+        if not hits and len(words) > 1 and len(quote) <= LOOSE_MAX:
+            for m in re.finditer(r"\s+".join(re.escape(w) for w in words), text):
+                hits.append((m.start(), m.end()))
+                if len(hits) >= 200:
+                    break
+    elif before or after:
+        # a comment on an empty line: the place where the text before it or after it stands
+        places = set()
+        for key, shift in ((before[-16:], len(before[-16:])), (after[:16], 0)):
+            i, n = (text.find(key) if key else -1), 0
+            while i != -1 and n < 200:
+                places.add(i + shift)
+                i, n = text.find(key, i + 1), n + 1
+        hits = [(i, i) for i in sorted(places)]
+    need = min(8, len(before) + len(after))
+    alone = len(hits) == 1 and len("".join(quote.split())) >= 12
+    best = None
+    for h in hits:
+        n = m = 0
+        while n < len(before) and h[0] - 1 - n >= 0 and text[h[0] - 1 - n] == before[-1 - n]:
+            n += 1
+        while m < len(after) and h[1] + m < len(text) and text[h[1] + m] == after[m]:
+            m += 1
+        if n + m < need and not alone:
+            continue
+        key = (n + m, -abs(h[0] - near))
+        if best is None or key > best[0]:
+            best = (key, h)
+    return best[1] if best else None
+
+
+def guess(text, before, after, near):
+    """A place for a passage that cannot be found: where the text that stood before it (or after it) is now, as an
+    offset, or None. (The same as guess() in viewer.html.)"""
+    for key, shift in ((before[-24:], len(before[-24:])), (after[:24], 0)):
+        if len(key) < 12:
+            continue
+        found, i = [], text.find(key)
+        while i != -1 and len(found) < 50:
+            found.append(i)
+            i = text.find(key, i + 1)
+        if found:
+            return min(found, key=lambda i: abs(i - near)) + shift
+    return None
+
+
+def line_offset(text, line):
+    """Offset of the start of a line (counted from 1); the end of the text for a line past the last."""
+    i = 0
+    for _ in range(max(0, line - 1)):
+        j = text.find("\n", i)
+        if j < 0:
+            return len(text)
+        i = j + 1
+    return i
 
 
 class Doc:
@@ -532,6 +607,8 @@ class Workspace:
 
     def add_comment(self, body):
         d = self.doc(body.get("doc") or "") or self.docs[0]
+        if body.get("kind") == "source":
+            return self.add_source_comment(d, body)
         with self.lock:
             data = self.load()
             cid = data["next"]
@@ -559,6 +636,46 @@ class Workspace:
             self.save(data)
             return c
 
+    def add_source_comment(self, d, body):
+        """A comment on a passage of a source file, made in the viewer's source editor. None for a file that the
+        editor could not open."""
+        p = self.edit_path(body.get("file"))
+        if p is None:
+            return None
+        with self.lock:
+            data = self.load()
+            cid = data["next"]
+            data["next"] = cid + 1
+            c = {"id": cid, "status": "open", "kind": "source", "doc": d.id, "page": 0, "rects": [], "text": "",
+                 "note": (body.get("note") or "").strip(), "source": {"file": os.path.relpath(p, self.root)},
+                 "anchor": {}, "crop": None, "created": now(), "version": d.state["version"], "reply": None}
+            self.place(c, body)
+            data["comments"].append(c)
+            self.save(data)
+            return c
+
+    @staticmethod
+    def place(c, a):
+        """Record where the passage of a comment on the source is. The viewer follows the passage while the file is
+        edited and reports here; `inbox` looks it up again in the file, so these values only have to be close."""
+        def text(key, limit, tail=False):
+            v = a.get(key)
+            v = v if isinstance(v, str) else ""
+            return v[-limit:] if tail else v[:limit]
+
+        def number(key, default):
+            try:
+                return max(1, int(a.get(key)))
+            except (TypeError, ValueError):
+                return default
+        src = c["source"]
+        if isinstance(a.get("text"), str):
+            c["text"] = a["text"][:QUOTE_MAX]
+        src["line"] = number("line", src.get("line") or 1)
+        src["end_line"] = max(src["line"], number("end_line", src["line"]))
+        src["text"] = text("line_text", 240).strip()
+        c["anchor"] = {"before": text("before", CTX, True), "after": text("after", CTX), "lost": a.get("lost") is True}
+
     def update_comment(self, cid, patch):
         with self.lock:
             data = self.load()
@@ -567,6 +684,8 @@ class Workspace:
                     for k in ("note", "status", "reply"):
                         if k in patch:
                             c[k] = patch[k]
+                    if c.get("kind") == "source" and isinstance(patch.get("anchor"), dict):
+                        self.place(c, patch["anchor"])
                     self.save(data)
                     return c
         return None
@@ -617,6 +736,9 @@ def format_inbox(ws, data, include_open=False):
     out.append("")
     for c in rows:
         src = c.get("source") or {}
+        if c.get("kind") == "source":
+            out += source_entry(ws, c) + [""]
+            continue
         where = ("%s  page %d" % (c.get("doc") or ws.docs[0].id, c["page"])) if many else "page %d" % c["page"]
         out.append("## #%d  [%s]  %s  (%s)" % (c["id"], c["status"], where, c["kind"]))
         out.append("Comment: " + (c["note"] or "(no text)"))
@@ -630,6 +752,40 @@ def format_inbox(ws, data, include_open=False):
     if not rows:
         out.append("Nothing waiting.")
     return "\n".join(out) + "\n"
+
+
+def source_entry(ws, c):
+    """The inbox lines of a comment made on the source. The passage is looked up in the file as it is now, so the
+    line is right even after the file was edited since."""
+    src, an = c.get("source") or {}, c.get("anchor") or {}
+    rel, line = src.get("file"), src.get("line") or 1
+    end, first, state = max(line, src.get("end_line") or line), src.get("text") or "", "unread"
+    f = ws.read_source(rel)[0]
+    if f is not None:
+        text = f["text"]
+        before, after, near = an.get("before") or "", an.get("after") or "", line_offset(text, line)
+        hit = locate(text, c.get("text") or "", before, after, near)
+        lines = text.split("\n")
+        if hit:
+            line = text.count("\n", 0, hit[0]) + 1
+            end = text.count("\n", 0, max(hit[0], hit[1] - 1)) + 1
+            state = "found"
+        else:
+            at = guess(text, before, after, near)
+            line = end = min(line, len(lines)) if at is None else text.count("\n", 0, at) + 1
+            state = "moved" if c.get("text") else "found"
+        first = lines[line - 1].strip()[:240]
+    out = ["## #%d  [%s]  %s:%d%s  (source)" % (c["id"], c["status"], rel, line, "-%d" % end if end > line else ""),
+           "Comment: " + (c["note"] or "(no text)")]
+    quote = " ".join((c.get("text") or "").split())
+    if quote:
+        out.append("Selected source: " + clip(quote, 600))
+    if state == "moved":
+        first = "(the selected text is no longer in the file in this form; this is about where it was)"
+    elif state == "unread":
+        first = "(this file cannot be read now)"
+    out.append("Source: %s:%d   %s" % (rel, line, first or "(an empty line)"))
+    return out
 
 
 def clip(s, limit=220):
@@ -782,6 +938,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             s["title"] = d.title
             s["root"] = os.path.basename(ws.root)
             s["edit"] = bool(self.edit)
+            s["srcnote"] = bool(self.edit)        # comments can be made on the source (older servers: no such key)
             return self._send(200, s)
         if path in ("/api/files", "/api/file", "/api/source", "/api/locate"):
             if not self._editor():
@@ -832,7 +989,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/comments":
             body = self._body()
             body.setdefault("doc", doc_id)
-            return self._send(200, ws.add_comment(body))
+            c = ws.add_comment(body)
+            return self._send(200 if c else 400, c or {"error": "this file cannot be commented on here"})
         m = re.match(r"^/api/comments/(\d+)$", path)
         if m:
             c = ws.update_comment(int(m.group(1)), self._body())

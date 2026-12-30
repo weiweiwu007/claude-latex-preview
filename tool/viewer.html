@@ -185,7 +185,7 @@ body.splitting .textLayer, body.splitting #ta { pointer-events: none; }
 #edin { position: relative; min-height: 100%; }
 #hl, #ta { margin: 0; border: 0; font: 12px/18px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0;
   tab-size: 4; white-space: pre-wrap; overflow-wrap: break-word; word-break: normal; font-variant-ligatures: none; }
-#hl { padding: 8px 10px 50vh 0; counter-reset: ln; color: var(--ink); pointer-events: none; user-select: none; -webkit-user-select: none; }
+#hl { padding: 8px 24px 50vh 0; counter-reset: ln; color: var(--ink); pointer-events: none; user-select: none; -webkit-user-select: none; }
 .ln { position: relative; padding-left: 50px; min-height: 18px; counter-increment: ln; }
 .ln::before { content: counter(ln); position: absolute; left: 0; top: 0; width: 38px; text-align: right; color: var(--muted);
   opacity: .65; font-size: 10.5px; }
@@ -198,7 +198,24 @@ body.splitting .textLayer, body.splitting #ta { pointer-events: none; }
 .tb { color: var(--t-br); } .tf { color: var(--t-field); }
 #edmarks { position: absolute; inset: 0; pointer-events: none; }
 .edmark { position: absolute; background: rgba(242, 183, 5, .42); border-radius: 2px; }
-#ta { position: absolute; left: 0; top: 0; display: block; width: 100%; height: 100%; padding: 8px 10px 0 50px; resize: none;
+/* comments on the source: the passage is tinted in a see-through copy of its line (.lnbg), which wraps as the line does;
+   the comment's number sits in the right margin, in a layer above the textarea so that it can be clicked */
+.lnbg { position: absolute; left: 50px; right: 0; top: 0; color: transparent; }
+.cm { border-radius: 2px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.cm.open { background: rgba(242, 183, 5, .36); }
+.cm.sent { background: rgba(47, 127, 221, .26); }
+.cm.pending { background: rgba(31, 95, 191, .28); }
+.cm.focus { box-shadow: inset 0 -2px 0 var(--accent); }
+.cm.pt { margin: 0 -1px; border-left: 2px solid #b98700; border-radius: 0; background: none; box-shadow: none; }
+.cm.pt.sent { border-left-color: var(--sent); } .cm.pt.pending, .cm.pt.focus { border-left-color: var(--accent); }
+#ednotes { position: absolute; inset: 0; pointer-events: none; }
+.ednote { position: absolute; min-width: 16px; height: 14px; padding: 0 3px; border-radius: 7px; font: 600 9.5px/14px var(--ui);
+  color: #fff; text-align: center; pointer-events: auto; cursor: pointer; opacity: .8; user-select: none; -webkit-user-select: none; }
+.ednote:hover, .ednote.focus { opacity: 1; }
+.ednote.focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ednote.open { background: #b98700; } .ednote.sent { background: var(--sent); }
+.c .quote.code { font: 11px/1.45 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+#ta { position: absolute; left: 0; top: 0; display: block; width: 100%; height: 100%; padding: 8px 24px 0 50px; resize: none;
   overflow: hidden; background: transparent; color: transparent; caret-color: var(--ink); outline: none; }
 #ta:focus-visible { outline: none; }
 #ta::selection { background: rgba(31, 95, 191, .28); color: transparent; }
@@ -238,13 +255,14 @@ body.splitting .textLayer, body.splitting #ta { pointer-events: none; }
         <span id="srcstate" role="status"></span>
         <span class="grow"></span>
         <input id="find" type="search" placeholder="Find" aria-label="Find in this file" title="Find in this file. Enter: next · Shift+Enter: previous">
+        <button id="srcnote" hidden title="Comment on the selected text for Claude; with nothing selected, on the cursor's line (Cmd/Ctrl+Alt+M)">Comment</button>
         <button id="srcpdf" title="Show the cursor's line in the PDF (Cmd/Ctrl+Enter)">Show in PDF</button>
         <button id="srcclose" aria-label="Close the source editor" title="Close the source editor">✕</button>
       </div>
       <div id="srcmsg" hidden><span id="srcmsgtext"></span>
         <button id="keepMine">Keep my version</button><button id="takeDisk" class="primary">Load the new version</button></div>
       <div id="ed"><div id="edin"><div id="hl" aria-hidden="true"></div><div id="edmarks"></div>
-        <textarea id="ta" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" wrap="soft" aria-label="LaTeX source"></textarea></div></div>
+        <textarea id="ta" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" wrap="soft" aria-label="LaTeX source"></textarea><div id="ednotes"></div></div></div>
     </section>
     <div id="split" hidden role="separator" aria-label="Drag to resize the source editor" title="Drag to resize"></div>
     <div id="scroll"><div id="pages"></div></div>
@@ -252,7 +270,7 @@ body.splitting .textLayer, body.splitting #ta { pointer-events: none; }
   <aside id="side" class="hidden">
     <div id="grip" role="separator" aria-orientation="vertical" aria-label="Drag to resize the comments panel" title="Drag to resize"></div>
     <h2>Comments</h2>
-    <div id="empty">Select text and press Comment, or switch to Box and drag over a plot, then write what you want changed. Press Send to Claude when you are done.</div>
+    <div id="empty">Select text and press Comment, or switch to Box and drag over a plot, then write what you want changed. Text in the source editor can be commented on in the same way. Press Send to Claude when you are done.</div>
     <div id="list"></div>
   </aside>
 </div>
@@ -314,7 +332,8 @@ function start(workerSrc) {
   function V() { return S.cur == null ? null : view(S.cur); }
   function pagesNow() { var v = V(); return v ? v.pages : []; }
   function docOf(c) { return c.doc != null ? c.doc : (S.docs.length ? S.docs[0].id : S.cur); }   // old comments: first document
-  function mine() { return S.comments.filter(function (c) { return docOf(c) === S.cur; }); }
+  // The comments listed in the open tab: its own, and the ones made on the source (a file can belong to several tabs).
+  function mine() { return S.comments.filter(function (c) { return c.kind === "source" || docOf(c) === S.cur; }); }
   function openCount(id) { return S.comments.filter(function (c) { return c.status === "open" && docOf(c) === id; }).length; }
   function renderKey() { return S.fit || !S.zoom ? "fit:" + scroller.clientWidth : "z:" + S.zoom; }
 
@@ -451,6 +470,7 @@ function start(workerSrc) {
       m.style.width = r.w * 100 + "%"; m.style.height = r.h * 100 + "%";
       pp.marks.appendChild(m);
     });
+    drawSrcMarks();
   }
   function drawList() {
     var list = $("list"); list.replaceChildren();
@@ -460,17 +480,23 @@ function start(workerSrc) {
       var d = document.createElement("div"); d.className = "c " + c.status + (S.focus === c.id ? " focus" : "");
       var label = c.status === "open" ? "not sent" : c.status === "sent" ? "sent to Claude" : "done";
       var top = document.createElement("div"); top.className = "top";
-      top.innerHTML = "<b>#" + c.id + "</b><span>page " + c.page + "</span><span>" + label + "</span>";
+      var onSrc = c.kind === "source";
+      top.innerHTML = "<b>#" + c.id + "</b><span>" + (onSrc ? "source" : "page " + c.page) + "</span><span>" + label + "</span>"
+        + (onSrc && c.status !== "done" && c.anchor && c.anchor.lost ? "<span>text changed</span>" : "");
       d.appendChild(top);
-      if (c.text) { var q = document.createElement("div"); q.className = "quote"; q.textContent = "“" + c.text + "”"; d.appendChild(q); }
+      if (c.text) { var q = document.createElement("div"); q.className = "quote" + (onSrc ? " code" : ""); q.textContent = "“" + c.text + "”"; d.appendChild(q); }
       else if (c.crop && c.kind === "region") { var im = document.createElement("img"); im.src = "/crop/" + c.id + ".png"; im.alt = "Highlighted area"; d.appendChild(im); }
       var n = document.createElement("div"); n.className = "note"; n.textContent = c.note || "(no text)"; d.appendChild(n);
       if (c.reply) { var r = document.createElement("div"); r.className = "reply"; r.textContent = "Claude: " + c.reply; d.appendChild(r); }
       if (c.source && c.source.file) {
-        var s = document.createElement("div"); s.className = "src"; s.textContent = c.source.file + ":" + c.source.line; d.appendChild(s);
+        var s = document.createElement("div"); s.className = "src"; d.appendChild(s);
+        s.textContent = c.source.file + ":" + c.source.line + (onSrc && c.source.end_line > c.source.line ? "–" + c.source.end_line : "");
         if (E.ok) {
           s.classList.add("go"); s.title = "Open this line in the source editor";
-          s.onclick = function (e) { e.stopPropagation(); showSrc(true, true); openFile(c.source.file, c.source.line, c.text); };
+          s.onclick = function (e) {
+            e.stopPropagation();
+            if (onSrc) focusComment(c.id, true); else { showSrc(true, true); openFile(c.source.file, c.source.line, c.text); }
+          };
         }
       }
       if (c.status !== "done") {
@@ -495,6 +521,7 @@ function start(workerSrc) {
     S.focus = id; drawMarks(); drawList();
     var c = S.comments.find(function (x) { return x.id === id; }); if (!c) return;
     showSide(); revealCard();
+    if (c.kind === "source") { if (scrollPage) revealSrc(c); return; }
     var p = pagesNow()[c.page - 1];
     if (scrollPage && p && c.rects && c.rects.length) {
       scroller.scrollTo({ top: p.el.offsetTop + c.rects[0].y * p.el.offsetHeight - scroller.clientHeight / 3, behavior: "smooth" });
@@ -509,14 +536,22 @@ function start(workerSrc) {
   }
   // Reopen the comment box on a saved comment so its text can be changed.
   function editComment(c) {
-    if (c.status === "done" || docOf(c) !== S.cur) return;
+    if (c.status === "done") return;
+    if (c.kind === "source") {
+      S.focus = c.id; drawMarks(); drawList(); showSide(); revealCard();
+      revealSrc(c).then(function () {
+        openPop({ kind: "source", file: c.source.file, text: c.text, editId: c.id, note: c.note || "", wasSent: c.status === "sent" });
+      });
+      return;
+    }
+    if (docOf(c) !== S.cur) return;
     S.focus = c.id; drawList(); showSide(); revealCard();
     var p = pagesNow()[c.page - 1];
     if (p && c.rects && c.rects.length) scroller.scrollTop = p.el.offsetTop + c.rects[0].y * p.el.offsetHeight - scroller.clientHeight / 3;
     openPop({ kind: c.kind, page: c.page, rects: c.rects || [], text: c.text, editId: c.id, note: c.note || "", wasSent: c.status === "sent" });
   }
   function loadComments() {
-    return api("GET", "/api/comments").then(function (list) { S.comments = list; drawMarks(); drawList(); });
+    return api("GET", "/api/comments").then(function (list) { S.comments = list; syncAnchors(); drawMarks(); drawList(); });
   }
 
   // ---------- making a comment ----------
@@ -567,6 +602,7 @@ function start(workerSrc) {
     S.pending = pending;
     var pop = $("pop"), d = document.querySelector(".draft"); if (d) d.remove();
     $("popwhat").textContent = pending.text ? "“" + pending.text.slice(0, 160) + (pending.text.length > 160 ? "…" : "") + "”"
+      : pending.kind === "source" ? (pending.a != null ? "Line " + (lineAt(E.text, pending.a) + 1) + " of " : "A place in ") + pending.file
       : "Boxed area on page " + pending.page;
     $("note").value = pending.note || "";
     $("save").textContent = pending.editId ? "Save changes" : "Save";
@@ -577,6 +613,7 @@ function start(workerSrc) {
   // Put the comment box just under its passage (above when there is no room). Runs again after every re-render,
   // because opening the panel re-fits the page and the passage moves.
   function placePop() {
+    if (S.pending && S.pending.kind === "source") return placeSrcPop(S.pending);
     var pd = S.pending, p = pd && pagesNow()[pd.page - 1]; if (!p) return;
     var pop = $("pop"), box = p.el.getBoundingClientRect(), area = scroller.getBoundingClientRect();
     var l = Infinity, r = -Infinity, t = Infinity, b = -Infinity;
@@ -593,6 +630,7 @@ function start(workerSrc) {
     var d = document.querySelector(".draft"); if (d) d.remove();
     if (had) drawMarks();
     var sel = window.getSelection(); if (sel) sel.removeAllRanges();
+    if (had && had.kind === "source" && E.open) ta.focus({ preventScroll: true });      // back to typing
   }
   function savePending() {
     var pd = S.pending, note = $("note").value.trim();
@@ -605,6 +643,18 @@ function start(workerSrc) {
       api("POST", "/api/comments/" + pd.editId, patch).then(function () {
         closePop(); S.focus = pd.editId; return loadComments();
       }).then(function () { revealCard(); toast(pd.wasSent ? "Changed. Press Send to Claude to send the new text." : "Changed."); });
+      return;
+    }
+    if (pd.kind === "source") {
+      if (pd.file !== E.path) { closePop(); return; }
+      var at = describe(pd);
+      api("POST", "/api/comments", { kind: "source", doc: S.cur, file: pd.file, note: note, text: at.text, line: at.line,
+        end_line: at.end_line, before: at.before, after: at.after, line_text: at.line_text }).then(function (c) {
+        if (!c || !c.id) { toast("Not saved: " + ((c && c.error) || "the server refused")); return; }
+        if (pd.file === E.path) { E.anch[c.id] = { a: pd.a, b: pd.b, q: pd.q, lost: false }; ta.setSelectionRange(pd.b, pd.b); }
+        closePop(); S.focus = c.id;
+        return loadComments().then(function () { toast("Saved. Press Send to Claude when you are ready."); });
+      });
       return;
     }
     var p = pagesNow()[pd.page - 1];
@@ -637,6 +687,7 @@ function start(workerSrc) {
     var b = e.target.closest("button"); if (!b || !chipPending) return;
     var pd = chipPending;
     hideChip();
+    if (pd.kind === "source") { commentHere(); return; }
     if (b.dataset.act !== "edit") { openPop(pd); return; }
     var p = pagesNow()[pd.page - 1], r0 = pd.rects[0], sel = window.getSelection();
     if (sel) sel.removeAllRanges();
@@ -645,7 +696,8 @@ function start(workerSrc) {
   document.addEventListener("mousedown", hideChip);
   document.addEventListener("selectionchange", function () {
     var sel = window.getSelection();
-    if (chipPending && (!sel || sel.isCollapsed)) hideChip();
+    if (!chipPending) return;
+    if (chipPending.kind === "source" ? ta.selectionStart === ta.selectionEnd : (!sel || sel.isCollapsed)) hideChip();
   });
 
   // text selection
@@ -731,6 +783,7 @@ function start(workerSrc) {
   try { savedSrc = JSON.parse(localStorage.getItem(SRCKEY) || "{}") || {}; } catch (e) {}
   var E = { ok: false, open: false, path: null, hash: null, base: "", lines: [], bib: false, dirty: false, saving: null,
             gen: 0, opening: 0, timer: null, conflict: null, files: [], curEl: null, findAt: -1, checking: false, ticks: 0,
+            notes: false, text: "", anch: {}, bg: [], gen2: 0, win: null, pushT: null, raf: 0,
             row: savedSrc.row > 0.15 && savedSrc.row < 0.85 ? savedSrc.row : 0.5,
             col: savedSrc.col > 0.15 && savedSrc.col < 0.85 ? savedSrc.col : 0.45 };
   function remember() {
@@ -859,7 +912,9 @@ function start(workerSrc) {
 
   // --- saving
   function edited() {
-    syncLines(ta.value); markCur(); clearMarks(); E.findAt = -1;
+    track(E.text, ta.value, ta.selectionStart);
+    syncLines(ta.value); drawSrcMarks(); markCur(); clearMarks(); E.findAt = -1;
+    if (chipPending && chipPending.kind === "source") hideChip();
     E.dirty = ta.value !== E.base;
     if (document.activeElement === ta) reveal(ta.selectionStart);
     if (E.conflict) return;
@@ -880,7 +935,7 @@ function start(workerSrc) {
       if (r.status === 200) {
         E.hash = r.body.hash; E.base = text; E.dirty = ta.value !== text;
         srcState(E.dirty ? "Editing…" : "Saved");
-        if (E.dirty) E.timer = setTimeout(save, 900);
+        if (E.dirty) E.timer = setTimeout(save, 900); else pushSoon();
       } else if (r.status === 409) onDisk(r.body.text, r.body.hash);
       else srcState("Not saved: " + (r.body.error || "the server refused"), true);
     }, function () { E.saving = null; srcState("Not saved: the preview server is not running", true); });
@@ -912,15 +967,16 @@ function start(workerSrc) {
     while (bo > a && bn > a && old.charCodeAt(bo - 1) === text.charCodeAt(bn - 1)) { bo--; bn--; }
     var top = firstVisible(), before = hl.offsetHeight;
     ta.setRangeText(text.slice(a, bn), a, bo, "preserve");
+    track(old, ta.value, null);
     var ch = syncLines(ta.value);
     if (ch[0] < top) ed.scrollTop += hl.offsetHeight - before;       // the change is above what is on screen
-    clearMarks(); E.curEl = null; markCur(); markErrors();
+    clearMarks(); E.curEl = null; markCur(); markErrors(); drawSrcMarks(); pushSoon();
     if (flash) flashLines(ch[0], Math.max(ch[1], ch[0] + 1));
   }
   // The file on disk is no longer the version this editor started from.
   function onDisk(theirs, hash) {
     var mine = ta.value;
-    if (theirs === mine) { E.hash = hash; E.base = theirs; E.dirty = false; srcState("Saved"); return; }
+    if (theirs === mine) { E.hash = hash; E.base = theirs; E.dirty = false; srcState("Saved"); pushSoon(); return; }
     if (mine === E.base) {
       applyText(theirs, true); E.hash = hash; E.base = theirs; E.dirty = false; srcState("Updated: the file changed on disk");
       return;
@@ -981,10 +1037,13 @@ function start(workerSrc) {
         toast("Cannot open " + path + (r.body.error ? ": " + r.body.error : "")); $("srcfile").value = E.path || ""; return false;
       }
       clearTimeout(E.timer); E.gen++;
+      if (S.pending && S.pending.kind === "source") closePop();
+      hideChip();
       E.path = r.body.path; E.hash = r.body.hash; E.base = r.body.text; E.dirty = false; E.bib = /\.bib$/i.test(E.path);
       E.lines = []; E.curEl = null; E.findAt = -1; hl.replaceChildren(); clearMarks();
       ta.value = r.body.text; syncLines(r.body.text);
       ta.setSelectionRange(0, 0); ed.scrollTop = 0; markCur(); markErrors();
+      E.text = r.body.text; E.anch = {}; syncAnchors(); drawSrcMarks();
       if (known(E.path)) $("srcfile").value = E.path; else loadFiles();
       srcState("Saved"); remember();
       if (line) goTo(line, words);
@@ -1029,7 +1088,7 @@ function start(workerSrc) {
   function showSrc(on, noDefault) {
     if (!E.ok || E.open === on) return;
     E.open = on; srcEl.hidden = !on; splitEl.hidden = !on; $("toggleSrc").classList.toggle("on", on);
-    layout(); remember();
+    layout(); remember(); drawSrcMarks();
     if (S.fit) rerender();
     if (!on) { if (E.dirty) save(); return; }
     loadFiles().then(function () {
@@ -1049,7 +1108,7 @@ function start(workerSrc) {
     var b = work.getBoundingClientRect();
     if (work.classList.contains("stack")) E.col = Math.max(0.15, Math.min(0.85, (b.bottom - e.clientY) / b.height));
     else E.row = Math.max(0.15, Math.min(0.85, (e.clientX - b.left) / b.width));
-    layout(); clearMarks();
+    layout(); clearMarks(); drawSrcMarks();
   });
   window.addEventListener("mouseup", function () {
     if (!splitting) return;
@@ -1061,7 +1120,7 @@ function start(workerSrc) {
     if (!E.open) return;
     var was = work.classList.contains("stack");
     if (layout() !== was && S.fit) rerender();
-    clearMarks();
+    clearMarks(); drawSrcMarks(); placePop();
   }).observe(work);
 
   // --- between the PDF and the source
@@ -1141,6 +1200,270 @@ function start(workerSrc) {
     });
   }
 
+  // --- comments on the source
+  // A comment made in the editor belongs to a passage of a file. While the text changes, the editor keeps track of
+  // where each passage is (E.anch: comment id -> { a, b, q, lost }, with q the passage's text) and tells the server
+  // once the file is saved, so that Claude is given the right line. A passage that was deleted, or rewritten on
+  // disk, is "lost": it keeps a place and its old text, and comes back if that text does.
+  var QMAX = 200000, LOOSE = 20000, CTX = 80;
+  function byId(id) { return S.comments.find(function (c) { return c.id === id; }); }
+  function all(text, needle, cap, from, to) {
+    var out = [], i = text.indexOf(needle, from || 0);
+    while (i !== -1 && out.length < cap && (to == null || i <= to)) { out.push(i); i = text.indexOf(needle, i + 1); }
+    return out;
+  }
+  // Where a passage is in the text now: [start, end] or null. The same search as locate() in server.py.
+  // loose: other line breaks and indentation inside the passage are fine. from, to: look only there.
+  // A passage that occurs more than once is told apart by the text that stood around it, then by the distance
+  // from `near`; a short passage whose surroundings are gone as well is not taken for one of its other copies.
+  function locate(text, q, before, after, near, loose, from, to) {
+    var hits = [], lo = Math.max(0, from || 0), hi = to == null ? text.length : Math.min(text.length, to);
+    if (q) {
+      hits = all(text, q, 200, lo, hi).map(function (i) { return [i, i + q.length]; });
+      var words = q.split(/\s+/).filter(Boolean);
+      if (!hits.length && loose && words.length > 1 && q.length <= LOOSE) {
+        var re = new RegExp(words.map(function (w) { return w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }).join("\\s+"), "g");
+        var part = text.slice(lo, Math.min(text.length, hi + q.length * 2 + 200)), m;
+        while ((m = re.exec(part)) && hits.length < 200) hits.push([lo + m.index, lo + m.index + m[0].length]);
+      }
+    } else if (before || after) {      // a comment on an empty line: the place where the text before it or after it stands
+      var kb = before.slice(-16), ka = after.slice(0, 16), seen = {};
+      (kb ? all(text, kb, 200, Math.max(0, lo - kb.length), hi) : []).map(function (i) { return i + kb.length; })
+        .concat(ka ? all(text, ka, 200, lo, hi) : []).forEach(function (i) { if (!seen[i]) { seen[i] = 1; hits.push([i, i]); } });
+      hits.sort(function (x, y) { return x[0] - y[0]; });
+    }
+    var need = Math.min(8, before.length + after.length), alone = hits.length === 1 && q.replace(/\s+/g, "").length >= 12;
+    var best = null, top = -1;
+    hits.forEach(function (h) {
+      var n = 0, m = 0;
+      while (n < before.length && h[0] - 1 - n >= 0 && text.charCodeAt(h[0] - 1 - n) === before.charCodeAt(before.length - 1 - n)) n++;
+      while (m < after.length && h[1] + m < text.length && text.charCodeAt(h[1] + m) === after.charCodeAt(m)) m++;
+      if (n + m < need && !alone) return;
+      if (n + m > top || (n + m === top && Math.abs(h[0] - near) < Math.abs(best[0] - near))) { top = n + m; best = h; }
+    });
+    return best;
+  }
+  // A place for a passage that cannot be found: where the text that stood before it (or after it) is now.
+  // The same as guess() in server.py.
+  function guess(text, an, fallback) {
+    var before = (an.before || "").slice(-24), after = (an.after || "").slice(0, 24), near = an.a;
+    function pick(list) { return list.reduce(function (p, i) { return p < 0 || Math.abs(i - near) < Math.abs(p - near) ? i : p; }, -1); }
+    var i = before.length >= 12 ? pick(all(text, before, 50)) : -1;
+    if (i >= 0) return i + before.length;
+    i = after.length >= 12 ? pick(all(text, after, 50)) : -1;
+    return i >= 0 ? i : Math.max(0, Math.min(text.length, fallback));
+  }
+  function placeOf(c) {            // where a comment's passage is in the text that the editor shows
+    var text = E.text, k = c.anchor || {}, near = lineStart(text, Math.max(0, (c.source.line || 1) - 1));
+    var an = { a: near, b: near, q: c.text || "", lost: false, before: k.before || "", after: k.after || "" };
+    var hit = locate(text, an.q, an.before, an.after, near, true);
+    if (hit) { an.a = hit[0]; an.b = hit[1]; }
+    else { an.lost = !!an.q; an.a = an.b = guess(text, an, near); }
+    return an;
+  }
+  function syncAnchors() {         // after the comments or the open file changed
+    var next = {};
+    if (E.path) S.comments.forEach(function (c) {
+      if (c.kind === "source" && c.status !== "done" && c.source && c.source.file === E.path) next[c.id] = E.anch[c.id] || placeOf(c);
+    });
+    E.anch = next; pushSoon();
+  }
+  function tracked() {             // every place the editor follows: the comments' passages and the one being written
+    var list = Object.keys(E.anch).map(function (id) { return E.anch[id]; }), pd = S.pending;
+    if (pd && pd.kind === "source" && !pd.editId && pd.file === E.path) list.push(pd);
+    return list;
+  }
+  // The text changed from old to neu (typing, or a change on disk): move the passages along.
+  function track(old, neu, caret) {
+    E.text = neu;
+    var list = tracked(); if (!list.length || old === neu) return;
+    var n = Math.min(old.length, neu.length), s = 0;
+    while (s < n && old.charCodeAt(s) === neu.charCodeAt(s)) s++;
+    var eo = old.length, en = neu.length;
+    while (eo > s && en > s && old.charCodeAt(eo - 1) === neu.charCodeAt(en - 1)) { eo--; en--; }
+    // Typing "t" just before "the" can also be read as typing it after that t: put the change where the caret is.
+    if (caret != null && (eo === s || en === s)) {
+      while (s > 0 && en > caret && old.charCodeAt(eo - 1) === neu.charCodeAt(en - 1)) { s--; eo--; en--; }
+    }
+    var d = en - eo;
+    list.forEach(function (an) {
+      var len = an.q.length;
+      if (an.lost) {               // did the passage come back (an undo, say)? Only right where it was.
+        an.a = an.b = an.a <= s ? an.a : an.a >= eo ? an.a + d : s;
+        var back = locate(neu, an.q, an.before || "", an.after || "", an.a, false, an.a - len, an.a);
+        if (back) { an.a = back[0]; an.b = back[1]; an.lost = false; }
+        return;
+      }
+      if (eo <= an.a) { an.a += d; an.b += d; return; }                 // the change is before the passage
+      if (s >= an.b) return;                                           // after it
+      var before = old.slice(Math.max(0, an.a - CTX), an.a), after = old.slice(an.b, an.b + CTX);
+      if (an.a < an.b && an.a <= s && eo <= an.b) {                    // inside it: the passage is what stands there now
+        an.b += d;
+        if (an.b > an.a) an.q = neu.slice(an.a, an.b);
+        else { an.lost = true; an.before = before; an.after = after; }  // all of it was deleted
+        return;
+      }
+      // The change crosses an edge of the passage (lines indented, a block rewritten on disk): look for it there.
+      var hit = locate(neu, an.q, before, after, an.a, true, s - 2 * len - 100, en + len + 100);
+      if (hit) { an.a = hit[0]; an.b = hit[1]; return; }
+      var a2 = an.a <= s ? an.a : en, b2 = an.b >= eo ? an.b + d : s;
+      if (b2 > a2) { an.a = a2; an.b = b2; an.q = neu.slice(a2, b2); return; }       // what is left of it
+      an.before = before; an.after = after;
+      an.lost = !!an.q; an.a = an.b = guess(neu, an, Math.min(en, s + Math.max(0, an.a - s)));
+    });
+  }
+  function describe(an) {          // what the server keeps about a passage
+    var text = E.text, line = lineAt(text, an.a);
+    return { text: an.q, line: line + 1, end_line: (an.b > an.a ? lineAt(text, an.b - 1) : line) + 1, lost: !!an.lost,
+             before: an.lost ? an.before || "" : text.slice(Math.max(0, an.a - CTX), an.a),
+             after: an.lost ? an.after || "" : text.slice(an.b, an.b + CTX),
+             line_text: (E.lines[line] || "").trim().slice(0, 240) };
+  }
+  // Tell the server where the passages are now. Only when the file on disk is what the editor shows.
+  function pushAnchors() {
+    if (!E.path || E.dirty || E.saving || E.conflict) return;
+    Object.keys(E.anch).forEach(function (id) {
+      var an = E.anch[id], c = byId(+id); if (!c) return;
+      var d = describe(an), sig = [d.line, d.end_line, d.lost, d.text].join(":");
+      var was = [c.source.line, c.source.end_line || c.source.line, !!(c.anchor && c.anchor.lost), c.text || ""].join(":");
+      if (sig === was || sig === an.told) return;
+      an.told = sig;
+      call("POST", "/api/comments/" + id, { anchor: d }).catch(function () { an.told = null; });
+    });
+  }
+  function pushSoon() { clearTimeout(E.pushT); E.pushT = setTimeout(pushAnchors, 500); }
+
+  var RANK = { sent: 0, open: 1, pending: 2 };
+  function rank(cls) { return cls.indexOf("focus") >= 0 ? 3 : RANK[cls] || 0; }
+  function tint(line, segs) {      // a line's text with its commented parts wrapped in spans
+    var cuts = [0, line.length], out = "";
+    segs.forEach(function (g) { cuts.push(g.c0, g.c1); });
+    cuts = cuts.filter(function (x, i) { return cuts.indexOf(x) === i; }).sort(function (x, y) { return x - y; });
+    cuts.forEach(function (p, k) {
+      segs.forEach(function (g) { if (g.c0 === p && g.c1 === p) out += '<span class="cm pt ' + g.cls + '"></span>'; });
+      if (k + 1 === cuts.length) return;
+      var q = cuts[k + 1], cls = null;
+      segs.forEach(function (g) { if (g.c1 > g.c0 && g.c0 <= p && g.c1 >= q && (cls == null || rank(g.cls) > rank(cls))) cls = g.cls; });
+      var t = esc(line.slice(p, q));
+      out += cls ? '<span class="cm ' + cls + '">' + t + "</span>" : t;
+    });
+    return out;
+  }
+  // Tint the commented passages and put each comment's number in the right margin. Only the lines around what is
+  // on screen are drawn (E.win), so a comment on a whole file costs nothing while typing.
+  function drawSrcMarks() {
+    var was = E.bg, gen = ++E.gen2;
+    function wipe() {              // take the tint off the lines that no longer have one
+      was.forEach(function (d) { var x = d.lastElementChild; if (d._gen !== gen && x && x.className === "lnbg") { x.remove(); d._sig = null; } });
+    }
+    E.bg = []; E.win = null;
+    var layer = $("ednotes"); if (layer.firstChild) layer.replaceChildren();
+    if (!E.path || !E.open) return wipe();
+    var marks = Object.keys(E.anch).map(function (id) {
+      var c = byId(+id); return c && { an: E.anch[id], c: c, cls: c.status + (S.focus === c.id ? " focus" : "") };
+    }).filter(Boolean);
+    var pd = S.pending;
+    if (pd && pd.kind === "source" && !pd.editId && pd.file === E.path) marks.push({ an: pd, cls: "pending" });
+    if (!marks.length) return wipe();
+    var text = E.text, per = {}, lo = Math.max(0, firstVisible() - 150), hi = lo + 600, cut = false;
+    marks.forEach(function (m) {
+      var an = m.an, i = lineAt(text, an.a), st = lineStart(text, i);
+      m.line = i;
+      do {
+        var len = E.lines[i].length, c0 = Math.max(0, an.a - st), c1 = Math.max(c0, Math.min(len, an.b - st));
+        if (i < lo || i >= hi) cut = true;
+        else if (c1 > c0 || an.a === an.b) (per[i] = per[i] || []).push({ c0: c0, c1: c1, cls: m.cls });
+        st += len + 1; i++;
+      } while (st < an.b && i < E.lines.length);
+    });
+    if (cut) E.win = [lo, hi];
+    Object.keys(per).forEach(function (k) {     // a line whose text and tint are as before is left alone
+      var d = hl.children[k]; if (!d) return;
+      var sig = E.lines[k] + "\n" + per[k].map(function (g) { return g.c0 + "," + g.c1 + "," + g.cls; }).join(";"), x = d.lastElementChild;
+      d._gen = gen; E.bg.push(d);
+      if (d._sig === sig && x && x.className === "lnbg") return;
+      if (x && x.className === "lnbg") x.remove();
+      var bg = document.createElement("div"); bg.className = "lnbg"; bg.innerHTML = tint(E.lines[k], per[k]);
+      d.appendChild(bg); d._sig = sig;
+    });
+    wipe();
+    marks.forEach(function (m) { if (m.c && m.line >= lo && m.line < hi) m.y = Math.round(topOf(m.an.a)); });
+    var used = {};
+    marks.forEach(function (m) {
+      if (m.y == null) return;
+      var b = document.createElement("div"), n = used[m.y] || 0; used[m.y] = n + 1;
+      b.className = "ednote " + m.cls; b.textContent = m.c.id; b.title = m.c.note || "";
+      b.style.top = (m.y + 2) + "px"; b.style.right = (4 + 20 * n) + "px";
+      b.onmousedown = function (e) { e.preventDefault(); };            // the editor keeps its cursor
+      b.onclick = function () { focusComment(m.c.id, false); };
+      layer.appendChild(b);
+    });
+  }
+  ed.addEventListener("scroll", function () {
+    if (!E.win || E.raf) return;
+    E.raf = setTimeout(function () {
+      E.raf = 0;
+      var f = E.win ? firstVisible() : -1;
+      if (f >= 0 && ((f < E.win[0] + 40 && E.win[0] > 0) || f > E.win[1] - 250)) drawSrcMarks();
+    }, 60);
+  });
+  function revealSrc(c) {          // open a comment's file and bring its passage into view
+    if (!E.ok) return Promise.resolve(false);
+    showSrc(true, true);
+    return openFile(c.source.file).then(function (ok) {
+      if (!ok) return false;
+      var an = E.anch[c.id], at = lineStart(E.text, Math.max(0, c.source.line - 1));     // a finished comment: its last line
+      reveal(an ? an.a : at);
+      flashLines(lineAt(E.text, an ? an.a : at), lineAt(E.text, an ? Math.max(an.a, an.b - 1) : at) + 1);
+      return true;
+    });
+  }
+  function commentHere() {         // on the selected text, or on the cursor's line when nothing is selected
+    if (!E.notes || !E.path) return;
+    var text = ta.value, at = ta.selectionStart, a = at, b = ta.selectionEnd;
+    if (a === b) { a = text.lastIndexOf("\n", at - 1) + 1; b = text.indexOf("\n", at); if (b < 0) b = text.length; }
+    while (a < b && /\s/.test(text[a])) a++;
+    while (b > a && /\s/.test(text[b - 1])) b--;
+    if (a === b) a = b = text.lastIndexOf("\n", at - 1) + 1;         // nothing but white space: the place itself
+    if (b - a > QMAX) { b = a + QMAX; toast("This selection is very long: the comment covers its first part."); }
+    hideChip();
+    openPop({ kind: "source", file: E.path, a: a, b: b, q: text.slice(a, b), text: text.slice(a, b) });
+  }
+  function placeSrcPop(pd) {       // the comment box, just under the passage in the editor
+    var pop = $("pop"), w = pop.offsetWidth, h = pop.offsetHeight, an = pd.editId ? E.anch[pd.editId] : pd;
+    var x = (window.innerWidth - w) / 2, top = window.innerHeight / 3, bottom = top;
+    if (E.open && an && an.a != null && pd.file === E.path) {
+      var box = $("edin").getBoundingClientRect(), win = ed.getBoundingClientRect();
+      top = Math.max(win.top, box.top + topOf(an.a));
+      bottom = Math.max(top, Math.min(win.bottom, box.top + topOf(Math.max(an.a, an.b - 1)) + 18));
+      x = win.left + 50;
+    }
+    pop.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, x)) + "px";
+    var y = bottom + 8 + h <= window.innerHeight - 8 ? bottom + 8 : top - h - 8;
+    pop.style.top = Math.max(8, Math.min(window.innerHeight - h - 8, y)) + "px";
+  }
+  // Selecting with the mouse offers the same small Comment button as in the PDF.
+  var edDown = false;
+  ta.addEventListener("mousedown", function () { edDown = true; });
+  window.addEventListener("mouseup", function (e) {
+    if (!edDown) return;
+    edDown = false;
+    if (!E.notes || e.button !== 0) return;
+    setTimeout(function () {
+      var a = ta.selectionStart, b = ta.selectionEnd;
+      if (a === b || S.pending || !E.open || document.activeElement !== ta) return;
+      var box = $("edin").getBoundingClientRect();
+      chipPending = { kind: "source" }; chip.lastChild.hidden = true; $("edin").appendChild(chip);
+      var w = chip.offsetWidth, h = chip.offsetHeight, above = topOf(a) - h - 4, below = topOf(b - 1) + 22;
+      var lo = ed.scrollTop + 2, hi = ed.scrollTop + ed.clientHeight - h - 2;
+      function fits(y) { return y >= lo && y <= hi; }
+      var y = ta.selectionDirection === "backward" ? (fits(above) ? above : below) : (fits(below) ? below : above);
+      if (!fits(y)) y = Math.max(lo, Math.min(hi, e.clientY - box.top + 14));
+      chip.style.left = Math.max(54 + w / 2, Math.min(box.width - w / 2 - 8, e.clientX - box.left)) + "px";
+      chip.style.top = y + "px";
+    }, 0);
+  });
+
   // --- keys
   function insert(text) {
     if (!document.execCommand("insertText", false, text)) { ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, "end"); edited(); }
@@ -1172,7 +1495,8 @@ function start(workerSrc) {
   ta.addEventListener("blur", function () { if (E.dirty) save(); });
   ta.addEventListener("keydown", function (e) {
     var mod = e.metaKey || e.ctrlKey, key = e.key.toLowerCase();
-    if (mod && key === "f") {
+    if (mod && e.altKey && e.code === "KeyM" && !e.getModifierState("AltGraph")) { e.preventDefault(); commentHere(); }
+    else if (mod && key === "f") {
       e.preventDefault();
       var f = $("find"), picked = ta.value.slice(ta.selectionStart, ta.selectionEnd);
       if (picked && picked.length < 80 && picked.indexOf("\n") < 0) f.value = picked;
@@ -1206,6 +1530,8 @@ function start(workerSrc) {
   });
   $("srcfile").onchange = function () { openFile(this.value).then(function (ok) { if (ok) ta.focus({ preventScroll: true }); }); };
   $("srcpdf").onclick = showInPdf;
+  $("srcnote").onmousedown = function (e) { e.preventDefault(); };      // the editor keeps its selection
+  $("srcnote").onclick = commentHere;
   $("srcclose").onclick = function () { showSrc(false); };
   $("toggleSrc").onclick = function () { showSrc(!E.open); };
   window.addEventListener("pagehide", function () {          // leaving with unsaved text: send it on the way out
@@ -1238,7 +1564,8 @@ function start(workerSrc) {
   $("theme").onclick = function () { lpTheme.toggle(); nameTheme(); };
   nameTheme();
   $("send").onclick = function () {
-    api("POST", "/api/send").then(function (r) {
+    // text typed a moment ago is saved first, so that the file Claude reads has what the comments are about
+    (E.dirty ? save() : Promise.resolve()).then(function () { return api("POST", "/api/send"); }).then(function (r) {
       var n = r.sent.length, what = n + " comment" + (n === 1 ? "" : "s");
       toast(!n ? "Nothing new to send." : S.listening ? "Sent " + what + " to Claude."
         : "Saved " + what + " for Claude. Claude will pick them up with your next message in the chat.");
@@ -1288,6 +1615,9 @@ function start(workerSrc) {
           if (S.fit) rerender();
         }
         drawList();
+      }
+      if (!!(s.edit && s.srcnote) !== E.notes) {      // this server takes comments on the source (older ones do not)
+        E.notes = !E.notes; $("srcnote").hidden = !E.notes; if (!E.notes) hideChip();
       }
       var err = $("errors"), sig = s.status === "error" ? JSON.stringify(s.errors) : "";
       if (sig !== errSig) {
